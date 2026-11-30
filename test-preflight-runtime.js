@@ -25,7 +25,7 @@ function browser(gpu='AMD Radeon RX 6750 XT',webRtcs=['video/AV1','video/H265','
   };
   const ctx=vm.createContext(sandbox);
   const source=fs.readFileSync(path.join(__dirname,'public/app.js'),'utf8');
-  const init='if(watchId) setupViewer(); else setupStudio();';
+  const init='\nsetupStudio();\n';
   assert.ok(source.includes(init));
   vm.runInContext(source.replace(init,''),ctx,{filename:'app.js'});
   vm.runInContext(`host.stream={getVideoTracks:()=>[{getSettings:()=>({width:1920,height:1080,frameRate:60})}]};gpuModelFromWebGl=()=>${JSON.stringify(gpu)};`,ctx);

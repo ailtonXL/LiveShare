@@ -15,7 +15,7 @@ function localStudioRequest(req) {
   const localHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(req.headers.host || '');
   return localSocket && localHost && !req.headers['x-forwarded-for'];
 }
-const MAX_VIEWERS = Number(process.env.MAX_VIEWERS || 12);
+const MAX_MEMBERS = Number(process.env.MAX_MEMBERS || process.env.MAX_VIEWERS || 12);
 const MAX_ROOMS = Number(process.env.MAX_ROOMS || 100);
 const ROOT = path.resolve(__dirname, 'public');
 const rooms = new Map();
@@ -39,9 +39,33 @@ function postBody(req) {
     req.on('error', reject);
   });
 }
-function roomPublic(r) { return {id:r.id, live:r.live, viewers:r.viewers.size, maxViewers:MAX_VIEWERS, quality:r.quality, codec:r.codec, createdAt:r.createdAt}; }
-function broadcastStatus(r) { const item = {type:'status',...roomPublic(r)}; for (const v of r.viewers.values()) push(v.response, item); push(r.hostResponse, item); }
-function removeViewer(r,id) { const v=r.viewers.get(id); if(!v) return; r.viewers.delete(id); if(v.response && !v.response.writableEnded) v.response.end(); push(r.hostResponse,{type:'viewer-left',viewerId:id}); broadcastStatus(r); }
+function memberPublic(m) { return {id:m.id, name:m.name, owner:m.owner, live:m.live, codecs:m.codecs, quality:m.quality, codec:m.codec}; }
+function connected(r) { return [...r.members.values()].filter(m=>m.response); }
+function roomPublic(r) {
+  const online=connected(r);
+  return {id:r.id, online:online.length, live:online.filter(m=>m.live).length, maxMembers:MAX_MEMBERS, createdAt:r.createdAt};
+}
+function others(r,id) { return connected(r).filter(m=>m.id!==id); }
+function broadcast(r,obj,exceptId) { for(const m of connected(r)) if(m.id!==exceptId) push(m.response,obj); }
+function broadcastStatus(r) { broadcast(r,{type:'status',...roomPublic(r)}); }
+function codecList(x) { return Array.isArray(x)?x.filter(c=>typeof c==='string').slice(0,20):[]; }
+function addMember(r,{owner=false,codecs=[]}={}) {
+  r.seq+=1;
+  const m={id:uid(10),token:uid(24),name:owner?'Anfitrião':`Participante ${r.seq}`,owner,codecs:codecList(codecs),
+    response:null,seen:Date.now(),live:false,quality:'Automático',codec:'Automático',liveTimer:null};
+  r.members.set(m.id,m);
+  return m;
+}
+function removeMember(r,id) {
+  const m=r.members.get(id); if(!m) return;
+  r.members.delete(id);
+  clearTimeout(m.liveTimer);
+  if(m.response && !m.response.writableEnded) m.response.end();
+  broadcast(r,{type:'member-left',id});
+  broadcastStatus(r);
+}
+function auth(r,data) { const m=r.members.get(data.memberId); return m && m.token===data.token ? m : null; }
+function credentials(r,m) { return {roomId:r.id,memberId:m.id,token:m.token,name:m.name,owner:m.owner,...roomPublic(r)}; }
 function serveStatic(req,res,url) {
   let rel = url.pathname === '/' ? '/index.html' : url.pathname;
   try { rel = decodeURIComponent(rel); } catch { send(res,400,{error:'URL inválida'}); return; }
@@ -58,41 +82,35 @@ async function handler(req,res) {
   if (req.method === 'GET' && url.pathname === '/api/config') {
     const iceServers = [{urls: 'stun:stun.l.google.com:19302'}];
     if(process.env.TURN_URL) iceServers.push({urls:process.env.TURN_URL.split(','),username:process.env.TURN_USERNAME||'',credential:process.env.TURN_CREDENTIAL||''});
-    return send(res,200,{iceServers,maxViewers:MAX_VIEWERS,publicBaseUrl:PUBLIC_BASE_URL,studioLocalOnly:LOCAL_ONLY_STUDIO});
+    return send(res,200,{iceServers,maxMembers:MAX_MEMBERS,publicBaseUrl:PUBLIC_BASE_URL,studioLocalOnly:LOCAL_ONLY_STUDIO});
   }
   if (req.method === 'GET' && url.pathname.startsWith('/api/rooms/')) {
     const room=rooms.get(url.pathname.split('/').pop());
     return room ? send(res,200,roomPublic(room)) : send(res,404,{error:'Sala não encontrada ou encerrada'});
   }
   if (req.method === 'GET' && url.pathname === '/api/events') {
-    const roomId=url.searchParams.get('roomId'), role=url.searchParams.get('role'), token=url.searchParams.get('token');
-    const r=rooms.get(roomId);
+    const r=rooms.get(url.searchParams.get('roomId'));
     if (!r) return send(res,404,{error:'Sala não encontrada'});
-    const viewer=role==='viewer' ? r.viewers.get(url.searchParams.get('viewerId')) : null;
-    if (role==='host' ? token!==r.hostToken : (role!=='viewer' || !viewer || token!==viewer.token)) return send(res,403,{error:'Acesso não autorizado'});
+    const m=auth(r,{memberId:url.searchParams.get('memberId'),token:url.searchParams.get('token')});
+    if (!m) return send(res,403,{error:'Acesso não autorizado'});
     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});
     res.write(': connected\n\n');
-    if (role==='host') {
-      if(r.hostResponse && r.hostResponse!==res) r.hostResponse.end();
-      r.hostResponse=res;
-      push(res,{type:'hello',viewers:[...r.viewers.values()].filter(v=>v.response).map(v=>({viewerId:v.id,codecs:v.codecs}))});
-    } else {
-      if(viewer.response && viewer.response!==res) viewer.response.end();
-      const first=!viewer.response;
-      viewer.response=res; viewer.seen=Date.now();
-      push(res,{type:'status',...roomPublic(r)});
-      if(first) push(r.hostResponse,{type:'viewer-joined',viewerId:viewer.id,codecs:viewer.codecs});
-      broadcastStatus(r);
-    }
-    const ping=setInterval(()=> { if(res.destroyed) return clearInterval(ping); res.write(': ping\n\n'); if(viewer) viewer.seen=Date.now(); },20000);
+    if(m.response && m.response!==res) { const old=m.response; m.response=null; old.end(); }
+    const first=!m.response;
+    clearTimeout(m.liveTimer);
+    m.response=res; m.seen=Date.now();
+    push(res,{type:'hello',self:memberPublic(m),members:others(r,m.id).map(memberPublic),...roomPublic(r)});
+    if(first) broadcast(r,{type:'member-joined',member:memberPublic(m)},m.id);
+    broadcastStatus(r);
+    const ping=setInterval(()=> { if(res.destroyed) return clearInterval(ping); res.write(': ping\n\n'); m.seen=Date.now(); },20000);
     res.on('close',()=> {
       clearInterval(ping);
-      if(role==='host' && r.hostResponse===res) {
-        r.hostResponse=null;
-        // Permite reconexões breves de EventSource sem derrubar a transmissão.
-        setTimeout(()=>{if(!r.hostResponse && r.live){r.live=false;broadcastStatus(r);}},5000).unref();
-      }
-      if(viewer && viewer.response===res) { viewer.response=null; viewer.seen=Date.now(); push(r.hostResponse,{type:'viewer-left',viewerId:viewer.id}); }
+      if(m.response!==res) return;
+      m.response=null; m.seen=Date.now();
+      broadcast(r,{type:'member-left',id:m.id});
+      broadcastStatus(r);
+      // Permite reconexões breves sem encerrar a transmissão deste participante.
+      if(m.live) m.liveTimer=setTimeout(()=>{ if(!m.response && m.live){ m.live=false; broadcastStatus(r); } },5000).unref();
     });
     return;
   }
@@ -101,54 +119,42 @@ async function handler(req,res) {
     if(url.pathname==='/api/rooms') {
       if(LOCAL_ONLY_STUDIO && !localStudioRequest(req)) return send(res,403,{error:'Por seguranca, crie a sala neste PC em http://localhost:3000'});
       if(rooms.size>=MAX_ROOMS) return send(res,503,{error:'Limite de salas alcançado'});
-      const id=uid(9), hostToken=uid(24);
-      const room={id,hostToken,viewers:new Map(),hostResponse:null,live:false,quality:'Automático',codec:'Automático',createdAt:Date.now()};
-      rooms.set(id,room);
-      return send(res,201,{roomId:id,hostToken,...roomPublic(room)});
+      const r={id:uid(9),members:new Map(),seq:0,createdAt:Date.now()};
+      rooms.set(r.id,r);
+      const m=addMember(r,{owner:true,codecs:data.codecs});
+      return send(res,201,credentials(r,m));
     }
     const r=rooms.get(data.roomId);
     if(!r) return send(res,404,{error:'Sala não encontrada'});
     if(url.pathname==='/api/join') {
-      if(r.viewers.size>=MAX_VIEWERS) return send(res,429,{error:'Sala cheia. Limite de espectadores simultâneos atingido.'});
-      const id=uid(10),token=uid(24);
-      const codecs=Array.isArray(data.codecs)?data.codecs.filter(x=>typeof x==='string').slice(0,20):[];
-      r.viewers.set(id,{id,token,codecs,response:null,seen:Date.now()});
-      return send(res,201,{viewerId:id,viewerToken:token,...roomPublic(r)});
+      // Retoma a mesma vaga após recarregar a página, se ainda existir.
+      const resumed=auth(r,data);
+      if(resumed) { if(data.codecs) resumed.codecs=codecList(data.codecs); return send(res,200,credentials(r,resumed)); }
+      if(r.members.size>=MAX_MEMBERS) return send(res,429,{error:'Sala cheia. Limite de participantes simultâneos atingido.'});
+      const m=addMember(r,{codecs:data.codecs});
+      return send(res,201,credentials(r,m));
     }
+    const m=auth(r,data);
+    if(!m) return send(res,403,{error:'Acesso negado'});
+    m.seen=Date.now();
     if(url.pathname==='/api/status') {
-      if(data.token!==r.hostToken) return send(res,403,{error:'Acesso negado'});
-      r.live=Boolean(data.live);
-      r.quality=String(data.quality||'Automático').slice(0,30);
-      r.codec=String(data.codec||'Automático').slice(0,24);
+      m.live=Boolean(data.live);
+      m.quality=String(data.quality||'Automático').slice(0,30);
+      m.codec=String(data.codec||'Automático').slice(0,24);
+      broadcast(r,{type:'member-live',member:memberPublic(m)},m.id);
       broadcastStatus(r);
       return send(res,200,{ok:true});
     }
     if(url.pathname==='/api/signal') {
       if(!['offer','answer','ice'].includes(data.kind) || typeof data.payload!=='object' || data.payload===null) return send(res,400,{error:'Sinalização inválida'});
-      if(data.role==='host') {
-        if(data.token!==r.hostToken) return send(res,403,{error:'Acesso negado'});
-        const v=r.viewers.get(data.viewerId);
-        if(!v) return send(res,404,{error:'Espectador desconectado'});
-        push(v.response,{type:'signal',kind:data.kind,payload:data.payload});
-      } else if(data.role==='viewer') {
-        const v=r.viewers.get(data.viewerId);
-        if(!v || v.token!==data.token) return send(res,403,{error:'Acesso negado'});
-        v.seen=Date.now();
-        push(r.hostResponse,{type:'signal',viewerId:v.id,kind:data.kind,payload:data.payload});
-      } else return send(res,400,{error:'Papel inválido'});
+      const target=r.members.get(data.to);
+      if(!target || target.id===m.id) return send(res,404,{error:'Participante desconectado'});
+      // "pub" identifica quem envia o vídeo nessa conexão: o remetente ou o destinatário.
+      if(data.pub!==m.id && data.pub!==target.id) return send(res,400,{error:'Conexão inválida'});
+      push(target.response,{type:'signal',from:m.id,pub:data.pub,kind:data.kind,payload:data.payload});
       return send(res,200,{ok:true});
     }
-    if(url.pathname==='/api/leave') {
-      if(data.role==='viewer') {
-        const v=r.viewers.get(data.viewerId);
-        if(!v || data.token!==v.token) return send(res,403,{error:'Acesso negado'});
-        removeViewer(r,v.id); return send(res,200,{ok:true});
-      }
-      if(data.role==='host' && data.token===r.hostToken) {
-        r.live=false;broadcastStatus(r);return send(res,200,{ok:true});
-      }
-      return send(res,403,{error:'Acesso negado'});
-    }
+    if(url.pathname==='/api/leave') { removeMember(r,m.id); return send(res,200,{ok:true}); }
     return send(res,404,{error:'API desconhecida'});
   }
   if(req.method==='GET'||req.method==='HEAD') return serveStatic(req,res,url);
@@ -163,7 +169,10 @@ module.exports = server;
 setInterval(()=>{
   const now=Date.now();
   for(const [id,r] of rooms) {
-    for(const v of r.viewers.values()) if(!v.response && now-v.seen>45000) removeViewer(r,v.id);
-    if(now-r.createdAt>24*60*60*1000 && !r.hostResponse && r.viewers.size===0) rooms.delete(id);
+    for(const m of [...r.members.values()]) if(!m.response && now-m.seen>45000) removeMember(r,m.id);
+    // Sala vazia por 30 minutos é encerrada.
+    if(r.members.size>0) r.emptySince=null;
+    else if(!r.emptySince) r.emptySince=now;
+    else if(now-r.emptySince>30*60*1000) rooms.delete(id);
   }
 },30000).unref();

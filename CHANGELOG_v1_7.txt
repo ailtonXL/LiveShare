@@ -1,0 +1,9 @@
+LiveForge v1.7 — Sala com vários transmissores e configurações na engrenagem.
+- Todos os participantes da sala podem transmitir a tela ao mesmo tempo, sem trocar de sala.
+- As telas ao vivo aparecem em grade em "Transmissões na sala"; clique para ampliar, com som e tela cheia por tela.
+- Configurações de transmissão abrem somente pelo ícone de engrenagem (painel lateral; fecha com X, Esc ou clique fora).
+- Botões Iniciar/Encerrar ficam abaixo da pré-visualização.
+- Links antigos (?watch=CODIGO) continuam funcionando; quem entra pode assistir e transmitir.
+- Recarregar a página mantém a mesma vaga na sala.
+- Corrigido: no app de Windows o link da sala voltou a usar o endereço da rede, não 127.0.0.1.
+- Variável MAX_MEMBERS (antes MAX_VIEWERS, ainda aceita) limita participantes por sala.

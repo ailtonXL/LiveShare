@@ -1,12 +1,12 @@
 {
   "name": "liveforge-studio",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "private": true,
-  "description": "LiveForge: perfis predefinidos AV1 > HEVC > H264 sem benchmark, com fallback seguro",
+  "description": "LiveForge: salas com vários transmissores simultâneos e codec predefinido AV1 > HEVC > H264",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test test-codec-policy.js test-preflight-runtime.js",
+    "test": "node --test test-codec-policy.js test-preflight-runtime.js test-room-signaling.js",
     "desktop": "electron .",
     "dist:win": "electron-builder --win nsis --x64 --publish never"
   },

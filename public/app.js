@@ -13,7 +13,9 @@ const encoderModeOrder = {
   cpu: ['AV1','VP9','VP8','H264','H265']
 };
 const qualityNames = {auto:'Automático',native:'Nativa',2160:'4K (2160p)',1440:'1440p',1080:'1080p',720:'720p',480:'480p'};
-const watchId = new URLSearchParams(location.search).get('watch');
+const params = new URLSearchParams(location.search);
+const watchId = params.get('watch') || params.get('sala');
+const wantsNewRoom = params.has('nova');
 let iceServers = [{urls:'stun:stun.l.google.com:19302'}];
 let publicBaseUrl = ''; // Definido pelo instalador; nunca usa localhost no link do espectador.
 let toastTimeout = 0;
@@ -21,8 +23,10 @@ const supportedVideo = typeof RTCRtpSender !== 'undefined' ? (RTCRtpSender.getCa
 const receiveVideo = typeof RTCRtpReceiver !== 'undefined' ? (RTCRtpReceiver.getCapabilities?.('video')?.codecs || []) : [];
 const localCodecs = new Set(supportedVideo.map(c=>c.mimeType.toLowerCase()));
 const remoteCodecs = new Set(receiveVideo.map(c=>c.mimeType.toLowerCase()));
-const host = {roomId:null,token:null,events:null,stream:null,viewers:new Map(),peers:new Map(),live:false,startTime:0,starting:false,statsTimer:null,clockTimer:null,analysisAbort:false,autoRecommendation:null,benchmarkResults:[]};
-const audience = {roomId:watchId,viewerId:null,token:null,events:null,pc:null,pendingIce:[],stream:null,live:false,statsTimer:null};
+// Cada pessoa na sala é um participante: pode assistir e transmitir ao mesmo tempo.
+// host.peers = conexões em que EU envio vídeo; incoming = conexões em que recebo de outro participante.
+const host = {roomId:null,memberId:null,token:null,name:'',owner:false,events:null,stream:null,members:new Map(),peers:new Map(),live:false,startTime:0,starting:false,statsTimer:null,clockTimer:null,analysisAbort:false,autoRecommendation:null,benchmarkResults:[]};
+const incoming = new Map();
 
 function notify(message,error=false) { const el=$('toast');el.textContent=message;el.className='toast show'+(error?' error':'');clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>el.classList.remove('show'),4500); }
 async function api(url, data) {
@@ -35,7 +39,9 @@ async function api(url, data) {
 function topLive(live) { $('topStatus').className='pill '+(live?'pill-live':'pill-idle');$('statusText').textContent=live?'AO VIVO':'OFFLINE'; }
 function formatTime(total) { total=Math.max(0,Math.floor(total));const h=String(Math.floor(total/3600)).padStart(2,'0'),m=String(Math.floor(total/60)%60).padStart(2,'0'),s=String(total%60).padStart(2,'0');return `${h}:${m}:${s}`; }
 function prettyCodec(mime) { if (!mime) return '—';return mime.split('/').pop().toUpperCase().replace('H265','H.265').replace('H264','H.264'); }
-function hostLink() {return `${publicBaseUrl || location.origin}/?watch=${encodeURIComponent(host.roomId)}`;}
+function shareOrigin() {return publicBaseUrl || globalThis.liveForgeDesktop?.shareOrigin || location.origin;}
+function hostLink() {return `${shareOrigin()}/?watch=${encodeURIComponent(host.roomId)}`;}
+function memberName(id) {return host.members.get(id)?.name || 'Participante';}
 function maxHeight() { const q=$('qualitySelect').value;return q==='auto'?(host.autoRecommendation?.height||Infinity):q==='native'?Infinity:Number(q); }
 function targetFps() {return $('fpsSelect').value==='auto'?(host.autoRecommendation?.fps||60):Number($('fpsSelect').value);}
 function estimateBitrate(height,fps,codec) {
@@ -88,13 +94,13 @@ function renderEncoderStats() {
   $('encoderActualNote').textContent=!host.live?'Inicie uma live e conecte um espectador':
     !readings.length?'Conecte um espectador para medir':known.length===readings.length?'Detectado pela implementação do encoder':'O navegador não informou o suficiente para confirmar';
   if(!readings.length) {
-    const empty=document.createElement('p');empty.className='encoder-empty';empty.textContent=host.live?'Aguardando conexão de um espectador para ler a codificação real.':'Inicie a transmissão e conecte um espectador para verificar CPU/GPU.';box.append(empty);return;
+    const empty=document.createElement('p');empty.className='encoder-empty';empty.textContent=host.live?'Aguardando outro participante entrar na sala para ler a codificação real.':'Inicie a transmissão com outra pessoa na sala para verificar CPU/GPU.';box.append(empty);return;
   }
   for(let i=0;i<readings.length;i++) {
     const r=readings[i],enc=r.encoder||{label:'Aguardando estatísticas',detail:''};
     const item=document.createElement('div');item.className='encoder-viewer';
     const title=document.createElement('div');title.className='encoder-viewer-title';
-    const person=document.createElement('strong');person.textContent=`Espectador ${i+1}`;
+    const person=document.createElement('strong');person.textContent=memberName(r.id);
     const kind=document.createElement('span');kind.className='encoder-badge '+(enc.kind||'unknown');kind.textContent=enc.label;
     title.append(person,kind);
     const summary=document.createElement('p');summary.textContent=[r.codec||'Codec pendente',r.width&&r.height?`${r.width}×${r.height}`:null,Number.isFinite(r.fps)?`${r.fps.toFixed(0)} FPS`:null,Number.isFinite(r.encodeMs)?`${r.encodeMs.toFixed(1)} ms/quadro` : null].filter(Boolean).join(' · ');
@@ -135,7 +141,7 @@ function hardwareUi() {
   $('bitrateRange').addEventListener('input',()=> {$('bitrateValue').textContent=Number($('bitrateRange').value)===0?'Auto':`${$('bitrateRange').value} Mbps`;});
 }
 function showHostUi() {
-  topLive(host.live);
+  renderStage();
   $('videoPlaceholder').hidden=Boolean(host.stream);
   $('preview').classList.toggle('visible',Boolean(host.stream));
   $('liveOverlay').hidden=!host.live;
@@ -147,59 +153,92 @@ function showHostUi() {
   $('cancelAnalysisBtn').hidden=true;
   updateCaptureUi();
 }
+function auth() {return {roomId:host.roomId,memberId:host.memberId,token:host.token};}
 async function sendHostStatus() {
-  if(!host.roomId) return;
-  try { await api('/api/status',{roomId:host.roomId,token:host.token,live:host.live,quality:qualityNames[$('qualitySelect').value]||'Auto',codec:codecNames[$('codecSelect').value]||'Automático'}); }
+  if(!host.memberId) return;
+  try { await api('/api/status',{...auth(),live:host.live,quality:qualityNames[$('qualitySelect').value]||'Auto',codec:codecNames[$('codecSelect').value]||'Automático'}); }
   catch(e) {console.warn(e);}
+}
+function storageGet(key) {try {return JSON.parse(sessionStorage.getItem(key)||'null');} catch {return null;}}
+function storageSet(key,value) {try {sessionStorage.setItem(key,JSON.stringify(value));} catch { /* navegação privada */ }}
+function adoptCredentials(c) {
+  host.roomId=c.roomId;host.memberId=c.memberId;host.token=c.token;host.name=c.name;host.owner=c.owner;
+  storageSet('liveforge-member:'+c.roomId,{memberId:c.memberId,token:c.token});
+}
+async function joinRoom(roomId) {
+  const cached=storageGet('liveforge-member:'+roomId)||{};
+  adoptCredentials(await api('/api/join',{roomId,memberId:cached.memberId,token:cached.token,codecs:[...remoteCodecs]}));
+}
+function roomTexts() {
+  const guest=!host.owner && Boolean(watchId);
+  if(guest) {
+    $('pageTitle').innerHTML='Você está na sala. <span class="gradient-text">Assista ou transmita.</span>';
+    $('pageSubtitle').textContent='As telas compartilhadas aparecem abaixo. Para mostrar a sua, clique em Iniciar transmissão.';
+    $('roomTitle').textContent=`Sala compartilhada · você é ${host.name}`;
+    $('newRoomLink').hidden=false;
+  } else $('roomTitle').textContent='Sua sala de transmissão';
 }
 async function initHost() {
   try {
     const config=await api('/api/config');iceServers=config.iceServers;publicBaseUrl=config.publicBaseUrl||'';
-    let cached;try {cached=JSON.parse(sessionStorage.getItem('liveforge-host')||'null');} catch{}
-    if(cached?.roomId&&cached?.token) {
-      try {await api('/api/rooms/'+encodeURIComponent(cached.roomId));host.roomId=cached.roomId;host.token=cached.token;} catch {}
+    let roomId=watchId || (wantsNewRoom?null:storageGet('liveforge-own-room'));
+    if(roomId) {
+      try {await joinRoom(roomId);}
+      catch(e) {
+        if(watchId) {$('roomUrlText').textContent='Sala não encontrada';$('stageEmpty').querySelector('strong').textContent=e.message;$('newRoomLink').hidden=false;$('startBtn').disabled=true;notify(e.message,true);return;}
+        roomId=null;
+      }
     }
-    if(!host.roomId) {
-      const room=await api('/api/rooms',{});
-      host.roomId=room.roomId;host.token=room.hostToken;
-      try {sessionStorage.setItem('liveforge-host',JSON.stringify({roomId:host.roomId,token:host.token}));} catch { /* navegação privada */ }
+    if(!roomId) {
+      adoptCredentials(await api('/api/rooms',{codecs:[...remoteCodecs]}));
+      storageSet('liveforge-own-room',host.roomId);
+      if(wantsNewRoom) history.replaceState(null,'','/');
     }
+    roomTexts();
     $('roomUrlText').textContent=hostLink();
     connectHostEvents();
   } catch(e) {notify(e.message,true);$('roomUrlText').textContent='Servidor indisponível';}
 }
+function updateRoomMetrics(online,liveCount) {
+  if(Number.isFinite(online)) $('metricViewers').innerHTML=`${online} <small>na sala</small>`;
+  if(Number.isFinite(liveCount)) $('metricLiveNote').textContent=liveCount===0?'Ninguém transmitindo':liveCount===1?'1 transmitindo':`${liveCount} transmitindo`;
+}
 function connectHostEvents() {
   host.events?.close();
-  const url=`/api/events?roomId=${encodeURIComponent(host.roomId)}&role=host&token=${encodeURIComponent(host.token)}`;
+  const url=`/api/events?roomId=${encodeURIComponent(host.roomId)}&memberId=${encodeURIComponent(host.memberId)}&token=${encodeURIComponent(host.token)}`;
   host.events=new EventSource(url);
   host.events.onmessage=async ({data}) => {
     let ev;try {ev=JSON.parse(data);}catch{return;}
     try {
       if(ev.type==='hello') {
-        host.viewers.clear();
-        for(const v of ev.viewers) host.viewers.set(v.viewerId,v.codecs||[]);
-        $('metricViewers').innerHTML=`${host.viewers.size} <small>online</small>`;
+        // Estado completo após (re)conexão: refaz todas as conexões de vídeo.
+        for(const id of [...host.peers.keys()]) closeHostPeer(id);
+        for(const id of [...incoming.keys()]) closeIncoming(id);
+        host.members.clear();
+        for(const m of ev.members) host.members.set(m.id,m);
+        updateRoomMetrics(ev.online,ev.live);renderStage();
         await sendHostStatus();
-        if(host.live) {
-          // Recria ofertas após uma interrupção de sinalização.
-          for(const id of [...host.peers.keys()]) closeHostPeer(id);
-          for(const v of ev.viewers) await ensureHostPeer(v.viewerId,v.codecs);
-        }
-      } else if(ev.type==='viewer-joined') {
-        host.viewers.set(ev.viewerId,ev.codecs||[]);
-        $('metricViewers').innerHTML=`${host.viewers.size} <small>online</small>`;
-        if(host.live) await ensureHostPeer(ev.viewerId,ev.codecs);
-      } else if(ev.type==='viewer-left') {
-        host.viewers.delete(ev.viewerId);closeHostPeer(ev.viewerId);
-        $('metricViewers').innerHTML=`${host.viewers.size} <small>online</small>`;
-      } else if(ev.type==='signal') await handleHostSignal(ev);
-      else if(ev.type==='status') $('metricViewers').innerHTML=`${ev.viewers} <small>online</small>`;
+        if(host.live) for(const m of host.members.values()) await ensureHostPeer(m.id,m.codecs);
+      } else if(ev.type==='member-joined') {
+        closeHostPeer(ev.member.id);closeIncoming(ev.member.id);
+        host.members.set(ev.member.id,ev.member);renderStage();
+        if(host.live) await ensureHostPeer(ev.member.id,ev.member.codecs);
+      } else if(ev.type==='member-left') {
+        host.members.delete(ev.id);closeHostPeer(ev.id);closeIncoming(ev.id);renderStage();
+      } else if(ev.type==='member-live') {
+        host.members.set(ev.member.id,{...host.members.get(ev.member.id),...ev.member});
+        if(!ev.member.live) closeIncoming(ev.member.id);
+        renderStage();
+      } else if(ev.type==='signal') {
+        if(ev.pub===host.memberId) await handleHostSignal({viewerId:ev.from,kind:ev.kind,payload:ev.payload});
+        else if(ev.pub===ev.from) await handleIncomingSignal(ev);
+      } else if(ev.type==='status') updateRoomMetrics(ev.online,ev.live);
     } catch(e) {console.error('Sinalização:',e);}
   };
-  host.events.onerror=()=> {if(host.live) notify('Reconectando o canal de sinalização...');};
+  host.events.onerror=()=> {if(host.live||incoming.size) notify('Reconectando o canal de sinalização...');};
 }
-async function hostSignal(viewerId,kind,payload) {
-  return api('/api/signal',{roomId:host.roomId,role:'host',token:host.token,viewerId,kind,payload});
+async function hostSignal(to,kind,payload) {
+  return api('/api/signal',{...auth(),to,pub:host.memberId,kind,payload});
 }
 function closeHostPeer(id) {const peer=host.peers.get(id);if(!peer)return;peer.pc.onconnectionstatechange=null;peer.pc.close();host.peers.delete(id);renderEncoderStats();}
 function preferVideoCodec(peer) {
@@ -222,7 +261,7 @@ async function ensureHostPeer(id,viewerCodecs) {
   try {
     for(const track of host.stream.getTracks()) {const sender=pc.addTrack(track,host.stream);if(track.kind==='video') entry.videoSender=sender;}
     pc.onicecandidate=e=>{if(e.candidate) hostSignal(id,'ice',e.candidate.toJSON()).catch(()=>{});};
-    pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed') {notify('Falha na conexão com um espectador. Verifique STUN/TURN.',true);}};
+    pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed') {notify(`Falha na conexão com ${memberName(id)}. Verifique STUN/TURN.`,true);}};
     preferVideoCodec(entry);
     await offerPeer(id,entry);
     await applySenderSettings(entry);
@@ -395,11 +434,11 @@ async function startLive() {
     host.live=true;host.startTime=Date.now();
     showHostUi();
     await sendHostStatus();
-    for(const [id,codecs] of host.viewers) await ensureHostPeer(id,codecs);
+    for(const m of host.members.values()) await ensureHostPeer(m.id,m.codecs);
     clearInterval(host.clockTimer);host.clockTimer=setInterval(()=>{$('timecode').textContent=formatTime((Date.now()-host.startTime)/1000);},1000);
     clearInterval(host.statsTimer);host.statsTimer=setInterval(pollHostStats,4000);
     if($('audioToggle').checked&&!stream.getAudioTracks().length) notify('A captura começou sem áudio: o navegador ou a fonte não oferecem áudio do sistema.');
-    else notify('Transmissão iniciada! Compartilhe o link da sala.');
+    else notify('Transmissão iniciada! Todos na sala já podem ver sua tela.');
   } catch(e) {
     if(e.name!=='NotAllowedError') notify(e.message||'Falha ao compartilhar a tela.',true);
     else notify('Compartilhamento cancelado pelo usuário.');
@@ -418,7 +457,7 @@ async function stopLive() {
   $('codecActualNote').textContent='Definido por negociação';
   $('timecode').textContent='00:00:00';
   renderEncoderStats();
-  showHostUi();await sendHostStatus();notify('Transmissão encerrada. Sua sala continua disponível.');
+  showHostUi();await sendHostStatus();notify('Transmissão encerrada. Você continua na sala.');
 }
 async function pollHostStats() {
   let totalBps=0;
@@ -470,12 +509,13 @@ async function copyLink() {
 function setupStudio() {
   hardwareUi();updateCaptureUi();showHostUi();
   $('copyPreflightBtn').addEventListener('click',async()=>{
-    const report={version:'1.6.0',capturedAt:new Date().toISOString(),
+    const report={version:'1.7.0',capturedAt:new Date().toISOString(),
       recommendation:host.autoRecommendation,checks:host.benchmarkResults,
       note:'A identificação da GPU é estimada a partir do modelo exposto pelo navegador; o encoder efetivo pode ser diferente.'};
     try{await navigator.clipboard.writeText(JSON.stringify(report,null,2));notify('Relatório de compatibilidade copiado!');}
     catch{notify('Não foi possível copiar o relatório.',true);}
   });
+  setupSettingsDrawer();
   $('startBtn').addEventListener('click',startLive);
   $('stopBtn').addEventListener('click',stopLive);
   $('copyLinkBtn').addEventListener('click',copyLink);
@@ -487,109 +527,127 @@ function setupStudio() {
     applyAllSettings(true);
   });
   renderEncoderStats();
+  setInterval(pollIncomingStats,4000);
   initHost();
 }
 
-function watchStatusUi(live) {
-  audience.live=live;
-  $('watchStatus').textContent=live?'● AO VIVO':'AGUARDANDO LIVE';
-  $('watchStatus').classList.toggle('on',live);
-  topLive(live);
-  $('watchSubtitle').textContent=live?'Transmissão em tempo real · conexão WebRTC':'Aguardando o apresentador iniciar a transmissão.';
-}
-function clearAudienceConnection() {
-  audience.pc?.close();audience.pc=null;
-  audience.pendingIce=[];audience.stream=null;
-  $('remoteVideo').srcObject=null;$('remoteVideo').classList.remove('visible');$('viewerPlaceholder').hidden=false;
-  $('watchQuality').textContent='Aguardando vídeo';$('watchCodec').textContent='WebRTC';
-  $('watchResolution').textContent='—';$('watchActualCodec').textContent='—';
-}
-async function viewerSignal(kind,payload) {
-  return api('/api/signal',{roomId:audience.roomId,role:'viewer',token:audience.token,viewerId:audience.viewerId,kind,payload});
-}
-async function onOffer(offer) {
-  if(!audience.pc || audience.pc.signalingState==='closed') {
-    const pc=new RTCPeerConnection({iceServers});
-    audience.pc=pc;
-    pc.onicecandidate=e=>{if(e.candidate) viewerSignal('ice',e.candidate.toJSON()).catch(()=>{});};
-    pc.ontrack=e=>{
-      if(e.track.kind==='video') {
-        if(e.streams[0]) audience.stream=e.streams[0];
-        else {audience.stream=audience.stream||new MediaStream();audience.stream.addTrack(e.track);}
-        const video=$('remoteVideo');video.srcObject=audience.stream;
-        video.muted=true;video.play().catch(()=>{});
-        video.classList.add('visible');$('viewerPlaceholder').hidden=true;
-        $('watchQuality').textContent='Vídeo conectado';
-      } else if(audience.stream&&!e.streams[0]) audience.stream.addTrack(e.track);
-    };
-    pc.onconnectionstatechange=()=>{
-      if(pc.connectionState==='failed') {notify('Falha na conexão P2P. Para redes restritas, configure um servidor TURN.',true);$('viewerMessage').textContent='Conexão falhou. O apresentador pode precisar configurar TURN.';}
-      if(pc.connectionState==='connected') $('watchQuality').textContent='Conexão estabelecida';
-    };
-  }
-  const pc=audience.pc;
-  if(pc.signalingState==='have-remote-offer') return;
-  if(pc.signalingState==='have-local-offer') await pc.setLocalDescription({type:'rollback'});
-  await pc.setRemoteDescription(offer);
-  while(audience.pendingIce.length) {try {await pc.addIceCandidate(audience.pendingIce.shift());}catch{}}
-  const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
-  await viewerSignal('answer',{type:answer.type,sdp:answer.sdp});
-}
-async function onViewerSignal(ev) {
-  if(ev.kind==='offer') await onOffer(ev.payload);
-  else if(ev.kind==='ice') {
-    if(audience.pc?.remoteDescription) {try {await audience.pc.addIceCandidate(ev.payload);}catch(e){console.debug('ICE viewer',e.message);}}
-    else audience.pendingIce.push(ev.payload);
-  }
-}
-async function initViewer() {
-  $('studioView').hidden=true;$('watchView').hidden=false;
-  if(!audience.roomId) return;
-  try {
-    const config=await api('/api/config');iceServers=config.iceServers;
-    await api('/api/rooms/'+encodeURIComponent(audience.roomId));
-    const joined=await api('/api/join',{roomId:audience.roomId,codecs:[...remoteCodecs]});
-    audience.viewerId=joined.viewerId;audience.token=joined.viewerToken;
-    const url=`/api/events?roomId=${encodeURIComponent(audience.roomId)}&role=viewer&viewerId=${encodeURIComponent(audience.viewerId)}&token=${encodeURIComponent(audience.token)}`;
-    audience.events=new EventSource(url);
-    audience.events.onmessage=async({data})=>{
-      let ev;try {ev=JSON.parse(data);}catch{return;}
-      try {
-        if(ev.type==='status') {
-          watchStatusUi(ev.live);$('watchViewers').textContent=ev.viewers;
-          if(!ev.live&&audience.pc) clearAudienceConnection();
-          $('viewerMessage').textContent=ev.live?'Conectando ao apresentador...':'A transmissão aparecerá automaticamente assim que começar.';
-        } else if(ev.type==='signal') await onViewerSignal(ev);
-      } catch(e) {console.error(e);notify('Problema ao negociar o vídeo: '+e.message,true);}
-    };
-    audience.events.onerror=()=>{notify('Reconectando à sala...');};
-    audience.statsTimer=setInterval(pollViewerStats,4000);
-  } catch(e) {$('viewerMessage').textContent=e.message;notify(e.message,true);}
-}
-async function pollViewerStats() {
-  if(!audience.pc) return;
-  try {
-    const stats=await audience.pc.getStats();
-    for(const item of stats.values()) {
-      if(item.type==='inbound-rtp' && (item.kind==='video'||item.mediaType==='video')) {
-        const video=$('remoteVideo');
-        const w=item.frameWidth||video.videoWidth,h=item.frameHeight||video.videoHeight;
-        if(w&&h) {$('watchResolution').textContent=`${w} × ${h}`;$('watchQuality').textContent=`${w} × ${h}${item.framesPerSecond?' · '+Math.round(item.framesPerSecond)+' FPS':''}`;}
-        if(item.codecId&&stats.get(item.codecId)) {const codec=prettyCodec(stats.get(item.codecId).mimeType);$('watchActualCodec').textContent=codec;$('watchCodec').textContent=codec;}
-      }
+// Configurações: abrem somente pela engrenagem (gaveta lateral).
+function setupSettingsDrawer() {
+  const drawer=$('settingsDrawer'),backdrop=$('settingsBackdrop'),gear=$('settingsBtn');
+  const focusable=()=>[...drawer.querySelectorAll('button,select,input,[href],[tabindex]:not([tabindex="-1"])')].filter(el=>!el.disabled&&!el.hidden);
+  const open=()=>{drawer.hidden=false;backdrop.hidden=false;gear.setAttribute('aria-expanded','true');$('settingsClose').focus();};
+  const close=()=>{if(drawer.hidden)return;drawer.hidden=true;backdrop.hidden=true;gear.setAttribute('aria-expanded','false');gear.focus();};
+  gear.addEventListener('click',()=>drawer.hidden?open():close());
+  $('settingsClose').addEventListener('click',close);
+  backdrop.addEventListener('click',close);
+  document.addEventListener('keydown',e=>{
+    if(drawer.hidden)return;
+    if(e.key==='Escape'){e.preventDefault();close();return;}
+    if(e.key==='Tab'){
+      const items=focusable();if(!items.length)return;
+      const first=items[0],last=items[items.length-1];
+      if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
+      else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
     }
-  } catch(e) {console.debug(e.message);}
-}
-function setupViewer() {
-  $('remoteVideo').muted=true;
-  $('soundBtn').addEventListener('click',async()=>{
-    const video=$('remoteVideo');video.muted=!video.muted;
-    $('soundBtn').textContent=video.muted?'Ativar som':'Silenciar';
-    try {await video.play();}catch{notify('Clique no player para permitir o áudio.',true);}
   });
-  $('fullscreenWatch').addEventListener('click',()=>{$('viewerStage').requestFullscreen?.().catch(()=>{});});
-  // Keep a viewer slot for a short reconnect grace period; free it on normal exit.
-  window.addEventListener('pagehide',()=>{if(audience.token&&navigator.sendBeacon)navigator.sendBeacon('/api/leave',new Blob([JSON.stringify({roomId:audience.roomId,role:'viewer',viewerId:audience.viewerId,token:audience.token})],{type:'application/json'}));});
-  initViewer();
 }
-if(watchId) setupViewer(); else setupStudio();
+
+// Recepção: uma conexão por participante que está transmitindo.
+function closeIncoming(id) {
+  const entry=incoming.get(id);if(!entry)return;
+  entry.pc.onconnectionstatechange=null;entry.pc.ontrack=null;entry.pc.close();
+  incoming.delete(id);
+  const tile=stageTile(id,false);
+  if(tile){tile.classList.remove('has-video');tile.querySelector('video').srcObject=null;}
+}
+function stageTile(id,create=true) {
+  let tile=$('stageGrid').querySelector(`.tile[data-id="${CSS.escape(id)}"]`);
+  if(tile||!create) return tile;
+  tile=document.createElement('div');tile.className='tile';tile.dataset.id=id;tile.tabIndex=0;
+  tile.setAttribute('role','button');tile.setAttribute('aria-label',`Ampliar tela de ${memberName(id)}`);
+  const video=document.createElement('video');video.autoplay=true;video.playsInline=true;video.muted=true;
+  const wait=document.createElement('div');wait.className='tile-wait';wait.textContent='Conectando à transmissão…';
+  const label=document.createElement('div');label.className='tile-label';
+  const name=document.createElement('strong');const info=document.createElement('span');info.className='tile-info';info.textContent='ao vivo';
+  label.append(name,info);
+  const actions=document.createElement('div');actions.className='tile-actions';
+  const sound=document.createElement('button');sound.type='button';sound.className='tile-btn';sound.textContent='🔇 Som';sound.title='Ativar ou silenciar o som desta tela';
+  sound.addEventListener('click',async e=>{e.stopPropagation();video.muted=!video.muted;sound.textContent=video.muted?'🔇 Som':'🔊 Silenciar';try{await video.play();}catch{notify('Clique novamente para permitir o áudio.',true);}});
+  const full=document.createElement('button');full.type='button';full.className='tile-btn';full.textContent='⛶';full.title='Tela cheia';full.setAttribute('aria-label','Tela cheia');
+  full.addEventListener('click',e=>{e.stopPropagation();tile.requestFullscreen?.().catch(()=>{});});
+  actions.append(sound,full);
+  tile.append(video,wait,label,actions);
+  const toggle=()=>{const on=!tile.classList.contains('focused');for(const t of $('stageGrid').children)t.classList.remove('focused');tile.classList.toggle('focused',on);if(on)tile.scrollIntoView({block:'nearest',behavior:'smooth'});};
+  tile.addEventListener('click',toggle);
+  tile.addEventListener('keydown',e=>{if(e.target===tile&&(e.key==='Enter'||e.key===' ')){e.preventDefault();toggle();}});
+  $('stageGrid').append(tile);
+  return tile;
+}
+function renderStage() {
+  const live=[...host.members.values()].filter(m=>m.live);
+  const ids=new Set(live.map(m=>m.id));
+  for(const tile of [...$('stageGrid').children]) if(!ids.has(tile.dataset.id)) tile.remove();
+  for(const m of live) {
+    const tile=stageTile(m.id);
+    tile.querySelector('.tile-label strong').textContent=m.name;
+    tile.setAttribute('aria-label',`Ampliar tela de ${m.name}`);
+  }
+  $('stageEmpty').hidden=live.length>0;
+  $('stageMeta').textContent=live.length===0?'NINGUÉM AO VIVO':live.length===1?'1 TELA AO VIVO':`${live.length} TELAS AO VIVO`;
+  topLive(host.live||live.length>0);
+  if(host.live) $('statusText').textContent='AO VIVO';
+  else if(live.length) $('statusText').textContent='ASSISTINDO';
+}
+async function incomingSignal(pub,kind,payload) {
+  return api('/api/signal',{...auth(),to:pub,pub,kind,payload});
+}
+async function handleIncomingSignal(ev) {
+  const pub=ev.from;
+  if(ev.kind==='offer') {
+    let entry=incoming.get(pub);
+    if(!entry || entry.pc.signalingState==='closed') {
+      const pc=new RTCPeerConnection({iceServers});
+      entry={pc,pendingIce:[],stream:null};incoming.set(pub,entry);
+      pc.onicecandidate=e=>{if(e.candidate) incomingSignal(pub,'ice',e.candidate.toJSON()).catch(()=>{});};
+      pc.ontrack=e=>{
+        const tile=stageTile(pub);const video=tile.querySelector('video');
+        if(e.streams[0]) entry.stream=e.streams[0];
+        else {entry.stream=entry.stream||new MediaStream();entry.stream.addTrack(e.track);}
+        if(video.srcObject!==entry.stream) video.srcObject=entry.stream;
+        video.play().catch(()=>{});
+        if(e.track.kind==='video') tile.classList.add('has-video');
+      };
+      pc.onconnectionstatechange=()=>{
+        if(pc.connectionState==='failed') notify(`Não foi possível receber a tela de ${memberName(pub)}. Em redes restritas, configure um servidor TURN.`,true);
+      };
+    }
+    const pc=entry.pc;
+    if(pc.signalingState==='have-remote-offer') return;
+    if(pc.signalingState==='have-local-offer') await pc.setLocalDescription({type:'rollback'});
+    await pc.setRemoteDescription(ev.payload);
+    while(entry.pendingIce.length) {try {await pc.addIceCandidate(entry.pendingIce.shift());}catch{}}
+    const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
+    await incomingSignal(pub,'answer',{type:answer.type,sdp:answer.sdp});
+  } else if(ev.kind==='ice') {
+    const entry=incoming.get(pub);
+    if(entry?.pc.remoteDescription) {try {await entry.pc.addIceCandidate(ev.payload);}catch(e){console.debug('ICE recepção',e.message);}}
+    else if(entry) entry.pendingIce.push(ev.payload);
+  }
+}
+async function pollIncomingStats() {
+  for(const [id,entry] of incoming) {
+    if(entry.pc.signalingState==='closed') continue;
+    try {
+      const stats=await entry.pc.getStats();
+      for(const item of stats.values()) {
+        if(item.type!=='inbound-rtp' || (item.kind!=='video'&&item.mediaType!=='video')) continue;
+        const tile=stageTile(id,false);if(!tile) continue;
+        const video=tile.querySelector('video');
+        const w=item.frameWidth||video.videoWidth,h=item.frameHeight||video.videoHeight;
+        const codec=item.codecId&&stats.get(item.codecId)?prettyCodec(stats.get(item.codecId).mimeType):'';
+        tile.querySelector('.tile-info').textContent=[w&&h?`${w}×${h}`:null,item.framesPerSecond?`${Math.round(item.framesPerSecond)} FPS`:null,codec||null].filter(Boolean).join(' · ')||'ao vivo';
+      }
+    } catch(e) {console.debug(e.message);}
+  }
+}
+setupStudio();

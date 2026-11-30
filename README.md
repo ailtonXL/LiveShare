@@ -1,4 +1,8 @@
-# LiveForge Studio v1.6 — perfis prontos sem benchmark
+# LiveForge Studio v1.7 — salas com vários transmissores
+
+## Novo em 1.7: todos podem transmitir na mesma sala
+
+Quem entra pelo link da sala pode assistir **e** transmitir a própria tela, ao mesmo tempo que os outros. As telas ao vivo aparecem em grade em **Transmissões na sala** (clique para ampliar). As configurações de qualidade e codec ficam no ícone de **engrenagem** no topo. Cada transmissor envia o vídeo diretamente para cada participante (P2P), então muitas telas simultâneas exigem mais upload de quem transmite; o limite é `MAX_MEMBERS` (padrão 12).
 
 Nesta versão, a opção **Verificar codecs automaticamente** NÃO gera vídeo artificial, NÃO mede FPS e NÃO realiza retestes. Ela tenta identificar a GPU com recursos WebGL/WebGPU expostos pelo navegador, consulta o envio WebRTC e `MediaCapabilities.encodingInfo()` (quando disponível) e escolhe por prioridade:
 
