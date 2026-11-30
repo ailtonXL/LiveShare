@@ -5,10 +5,11 @@ const codecNames = {AV1:'AV1',H265:'H.265 / HEVC',H264:'H.264 / AVC',VP9:'VP9',V
 const codecMime = {AV1:'video/AV1',H265:'video/H265',H264:'video/H264',VP9:'video/VP9',VP8:'video/VP8'};
 // As opções de CPU/GPU são preferências de codec; WebRTC não fornece uma API
 // universal para obrigar o navegador a usar determinado encoder de hardware.
-const codecPriority = ['H264','H265','AV1','VP9','VP8'];
+const codecPriority = ['AV1','H265','H264','VP9','VP8'];
+const codecPolicy = globalThis.LiveForgeCodecPolicy;
 const encoderModeOrder = {
   auto: codecPriority,
-  gpu: ['H264','H265','AV1','VP8','VP9'],
+  gpu: codecPriority,
   cpu: ['AV1','VP9','VP8','H264','H265']
 };
 const qualityNames = {auto:'Automático',native:'Nativa',2160:'4K (2160p)',1440:'1440p',1080:'1080p',720:'720p',480:'480p'};
@@ -20,7 +21,7 @@ const supportedVideo = typeof RTCRtpSender !== 'undefined' ? (RTCRtpSender.getCa
 const receiveVideo = typeof RTCRtpReceiver !== 'undefined' ? (RTCRtpReceiver.getCapabilities?.('video')?.codecs || []) : [];
 const localCodecs = new Set(supportedVideo.map(c=>c.mimeType.toLowerCase()));
 const remoteCodecs = new Set(receiveVideo.map(c=>c.mimeType.toLowerCase()));
-const host = {roomId:null,token:null,events:null,stream:null,viewers:new Map(),peers:new Map(),live:false,startTime:0,starting:false,statsTimer:null,clockTimer:null};
+const host = {roomId:null,token:null,events:null,stream:null,viewers:new Map(),peers:new Map(),live:false,startTime:0,starting:false,statsTimer:null,clockTimer:null,analysisAbort:false,autoRecommendation:null,benchmarkResults:[]};
 const audience = {roomId:watchId,viewerId:null,token:null,events:null,pc:null,pendingIce:[],stream:null,live:false,statsTimer:null};
 
 function notify(message,error=false) { const el=$('toast');el.textContent=message;el.className='toast show'+(error?' error':'');clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>el.classList.remove('show'),4500); }
@@ -35,8 +36,8 @@ function topLive(live) { $('topStatus').className='pill '+(live?'pill-live':'pil
 function formatTime(total) { total=Math.max(0,Math.floor(total));const h=String(Math.floor(total/3600)).padStart(2,'0'),m=String(Math.floor(total/60)%60).padStart(2,'0'),s=String(total%60).padStart(2,'0');return `${h}:${m}:${s}`; }
 function prettyCodec(mime) { if (!mime) return '—';return mime.split('/').pop().toUpperCase().replace('H265','H.265').replace('H264','H.264'); }
 function hostLink() {return `${publicBaseUrl || location.origin}/?watch=${encodeURIComponent(host.roomId)}`;}
-function maxHeight() { const q=$('qualitySelect').value;return q==='auto'||q==='native'?Infinity:Number(q); }
-function targetFps() {return $('fpsSelect').value==='auto'?60:Number($('fpsSelect').value);}
+function maxHeight() { const q=$('qualitySelect').value;return q==='auto'?(host.autoRecommendation?.height||Infinity):q==='native'?Infinity:Number(q); }
+function targetFps() {return $('fpsSelect').value==='auto'?(host.autoRecommendation?.fps||60):Number($('fpsSelect').value);}
 function estimateBitrate(height,fps,codec) {
   const h=Math.min(height||1080,4320), area=(h*h*16/9)/(1920*1080);
   const factor=({AV1:.66,H265:.77,VP9:.85,H264:1.08,VP8:1.20})[codec]||.90;
@@ -45,17 +46,20 @@ function estimateBitrate(height,fps,codec) {
 function chosenOrder() {
   const selected=$('codecSelect').value;
   const preferred=encoderModeOrder[$('encoderModeSelect').value]||codecPriority;
-  return selected==='auto'?preferred:[selected,...preferred.filter(x=>x!==selected)];
+  const tested=host.autoRecommendation?.codec;
+  const approvedOrder=host.autoRecommendation?.order;
+  const ranked=approvedOrder?.length?approvedOrder:(tested?[tested,...preferred.filter(x=>x!==tested)]:['H264','VP8','VP9','H265','AV1']);
+  return selected==='auto'?ranked:[selected,...ranked.filter(x=>x!==selected)];
 }
 function modeDescription() {
   const mode=$('encoderModeSelect').value;
   const msg={
-    auto:'Equilibra compatibilidade e desempenho; H.264 recebe prioridade inicial.',
-    gpu:'Prefere codecs tipicamente acelerados (H.264/H.265). Não é possível forçar GPU pelo WebRTC.',
-    cpu:'Prefere AV1/VP9, que podem usar CPU. Não é possível forçar codificação por software pelo WebRTC.'
+    auto:'Perfil pronto: verifica AV1 → H.265 → H.264 na GPU reconhecida. Sem identificação confiável, utiliza H.264.',
+    gpu:'Prioridade de codec: AV1 → H.265 → H.264, conforme modelo da GPU e suporte WebRTC.',
+    cpu:'Prefere VP9/VP8, sem garantia de uso de CPU. Use codec manual se quiser controle adicional.'
   };
   $('encoderModeNote').textContent=msg[mode]||msg.auto;
-  $('hardwareSummary').textContent=mode==='auto'?'Codificação escolhida pelo navegador':
+  $('hardwareSummary').textContent=mode==='auto'?'Hardware First · eficiência e compatibilidade':
     mode==='gpu'?'Preferência: aceleração por hardware':'Preferência: codificação por software';
 }
 // Nunca inferir GPU apenas pelo codec, nem software apenas pelo nome da placa.
@@ -132,14 +136,15 @@ function hardwareUi() {
 }
 function showHostUi() {
   topLive(host.live);
-  $('videoPlaceholder').hidden=host.live;
-  $('preview').classList.toggle('visible',host.live);
+  $('videoPlaceholder').hidden=Boolean(host.stream);
+  $('preview').classList.toggle('visible',Boolean(host.stream));
   $('liveOverlay').hidden=!host.live;
   $('startBtn').hidden=host.live;
   $('stopBtn').hidden=!host.live;
   $('audioToggle').disabled=host.live;
-  $('startText').textContent=host.starting?'Abrindo captura...':'Iniciar transmissão';
+  $('startText').textContent=host.starting?'Preparando transmissão...':'Iniciar transmissão';
   $('startBtn').disabled=host.starting;
+  $('cancelAnalysisBtn').hidden=true;
   updateCaptureUi();
 }
 async function sendHostStatus() {
@@ -255,9 +260,10 @@ async function applySenderSettings(peer) {
   const selectedHeight=Math.min(maxHeight(),h);
   const extra=$('adaptiveToggle').checked&&peer.factor<.45?1.35:1;
   const scale=Math.max(1,h/selectedHeight)*extra;
-  const code=chosenOrder().find(c=>localCodecs.has(codecMime[c].toLowerCase()))||'H264';
+  const viewerAvailable=new Set((peer.viewerCodecs||[]).map(c=>String(c).toLowerCase()));
+  const code=chosenOrder().find(c=>localCodecs.has(codecMime[c].toLowerCase()) && (!viewerAvailable.size||viewerAvailable.has(codecMime[c].toLowerCase())))||'H264';
   const bitrateOverride=Number($('bitrateRange').value);
-  const target=bitrateOverride?bitrateOverride*1_000_000:estimateBitrate(selectedHeight,targetFps(),code);
+  const target=bitrateOverride?bitrateOverride*1_000_000:((code===host.autoRecommendation?.codec?host.autoRecommendation.bitrate:null)||estimateBitrate(selectedHeight,targetFps(),code));
   const params=peer.videoSender.getParameters();
   if(!params.encodings?.length) return;
   params.encodings[0].maxBitrate=Math.max(200_000,Math.round(target*peer.factor));
@@ -277,21 +283,116 @@ async function applyAllSettings(renegotiate=false) {
   if(renegotiate) for(const [id,peer] of host.peers) await offerPeer(id,peer).catch(console.warn);
   sendHostStatus();
 }
+
+// Pré-live v1.6: somente checagem de capacidades. Não codifica vídeo de teste,
+// não mede FPS e não reduz resolução com base em benchmark instável.
+function preflightLog(message, progress) {
+  const box=$('preflightStatus');
+  if(box){box.textContent=message;box.hidden=false;}
+  if(progress!==undefined && $('preflightProgress'))$('preflightProgress').value=progress;
+}
+function gpuModelFromWebGl(){
+  try {
+    const canvas=document.createElement('canvas');
+    const gl=canvas.getContext('webgl',{powerPreference:'high-performance'}) || canvas.getContext('experimental-webgl');
+    if(!gl)return '';
+    const dbg=gl.getExtension('WEBGL_debug_renderer_info');
+    const raw=dbg?String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)||''):'';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return raw;
+  }catch{return '';}
+}
+async function detectGpuModel(){
+  const webgl=gpuModelFromWebGl();
+  // WebGL pode ocultar ou substituir o modelo. WebGPU é uma segunda tentativa;
+  // o adapter de renderização não precisa ser o mesmo usado para encode.
+  if(codecPolicy.gpuCapabilities(webgl).recognized)return webgl;
+  try {
+    if(navigator.gpu?.requestAdapter){
+      const adapter=await Promise.race([navigator.gpu.requestAdapter({powerPreference:'high-performance'}),new Promise(resolve=>setTimeout(()=>resolve(null),600))]);
+      const info=adapter?.info;
+      const candidate=[info?.description,info?.device,info?.architecture,info?.vendor].filter(Boolean).join(' ');
+      if(codecPolicy.gpuCapabilities(candidate).recognized)return candidate;
+    }
+  }catch{}
+  return webgl;
+}
+async function encodingHint(codec,width,height,fps,bitrate){
+  if(!navigator.mediaCapabilities?.encodingInfo)return null;
+  try {return await navigator.mediaCapabilities.encodingInfo({type:'webrtc',video:{contentType:codecMime[codec],width,height,bitrate,framerate:fps}});}
+  catch{return null;}
+}
+function preflightRows(rows){
+  const container=$('preflightResults');if(!container)return;
+  container.replaceChildren();
+  for(const r of rows){
+    const row=document.createElement('div');row.className='bench-result';
+    const name=document.createElement('strong');name.textContent=codecNames[r.codec]||r.codec;
+    const summary=document.createElement('span');
+    const description=!r.webRtc?'Indisponível no navegador':r.hint?.supported===false?'Codificação não disponível segundo o navegador':
+      r.gpu==='sim'?'GPU compatível pelo modelo · WebRTC disponível':
+      r.gpu==='não'?'Sem encoder dedicado nesse modelo (pode existir software)':'GPU não identificada · sem confirmação de hardware';
+    summary.textContent=description;
+    row.append(name,summary);container.append(row);
+  }
+}
+async function analyzePreflight(){
+  host.autoRecommendation=null;host.benchmarkResults=[];
+  const track=host.stream?.getVideoTracks()[0];
+  if(!track)throw new Error('Selecione uma tela para preparar a transmissão.');
+  const s=track.getSettings(),sourceH=s.height||1080,sourceW=s.width||1920;
+  const automaticQuality=$('qualitySelect').value;
+  const maxH=automaticQuality==='auto'?1080:automaticQuality==='native'?sourceH:Number(automaticQuality);
+  const height=Math.max(240,Math.min(sourceH,maxH));
+  const frameRate=Number(s.frameRate)||60;
+  const fps=$('fpsSelect').value==='auto'?(frameRate>=50?60:30):Number($('fpsSelect').value);
+  const hints={};
+  preflightLog('Verificando compatibilidade AV1 → H.265 → H.264 (sem benchmark)…',20);
+  const gpuModel=await detectGpuModel();
+  for(const codec of ['AV1','H265','H264']){
+    const bitrate=estimateBitrate(height,fps,codec);
+    hints[codec]=await encodingHint(codec,Math.max(320,Math.round(height*sourceW/sourceH)),height,fps,bitrate);
+  }
+  const send=codecLabels();
+  // Para o apresentador, a transmissão exige codecs de ENVIO.
+  // Cada espectador envia sua lista de decodificação separadamente.
+  const receive=send;
+  const decision=codecPolicy.choosePreset({gpu:gpuModel,send,receive,hints,manualCodec:$('codecSelect').value,mode:$('encoderModeSelect').value});
+  const bitrate=Number($('bitrateRange').value)*1e6||estimateBitrate(height,fps,decision.codec);
+  host.autoRecommendation={codec:decision.codec,order:decision.order,height,fps,bitrate,evidence:decision.proof,
+    gpuName:decision.gpu.name,reason:decision.reason,source:'preset',confidence:'compatibilidade'};
+  host.benchmarkResults=decision.items;
+  preflightRows(decision.items);
+  preflightLog('Compatibilidade verificada. Perfil pré-definido aplicado sem medir FPS.',100);
+  showRecommendation();
+}
+
+function showRecommendation(){
+  const r=host.autoRecommendation;if(!r)return;
+  const el=$('preflightRecommendation');el.hidden=false;
+  $('recommendationText').textContent=`${codecNames[r.codec]} · até ${r.height}p · ${r.fps} FPS · ${(r.bitrate/1e6).toFixed(1)} Mbps`;
+  $('recommendationNote').textContent=`GPU: ${r.gpuName}. ${r.reason} Perfil predefinido, não benchmark. Codec efetivo mostrado quando um espectador conectar.`;
+  updateCaptureUi();
+}
+
 async function startLive() {
   if(host.starting||host.live)return;
   if(!host.roomId) {notify('A sala ainda não está disponível.',true);return;}
   if(!navigator.mediaDevices?.getDisplayMedia) {notify('Compartilhamento de tela exige HTTPS ou localhost e navegador compatível.',true);return;}
-  host.starting=true;showHostUi();
+  host.analysisAbort=false;host.starting=true;showHostUi();
   try {
     // Sempre capturar em resolução nativa. A redução ocorre no RTCRtpSender,
     // preservando a possibilidade de elevar a qualidade sem nova permissão.
     const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:60}},audio:$('audioToggle').checked});
     const video=stream.getVideoTracks()[0];if(!video)throw new Error('Nenhuma fonte de vídeo selecionada.');
     host.stream=stream;
-    host.live=true;host.startTime=Date.now();
     $('preview').srcObject=stream;
     $('preview').play().catch(()=>{});
     video.addEventListener('ended',()=>stopLive());
+    showHostUi();
+    if($('preflightToggle').checked) await analyzePreflight();
+    else {host.autoRecommendation=null;preflightLog('Verificação desativada: usando H.264 por padrão para compatibilidade.',0);}
+    host.live=true;host.startTime=Date.now();
     showHostUi();
     await sendHostStatus();
     for(const [id,codecs] of host.viewers) await ensureHostPeer(id,codecs);
@@ -302,12 +403,12 @@ async function startLive() {
   } catch(e) {
     if(e.name!=='NotAllowedError') notify(e.message||'Falha ao compartilhar a tela.',true);
     else notify('Compartilhamento cancelado pelo usuário.');
-    if(host.stream&&!host.live) host.stream.getTracks().forEach(t=>t.stop());
+    if(host.stream&&!host.live) {host.stream.getTracks().forEach(t=>t.stop());host.stream=null;$('preview').srcObject=null;}
   } finally {host.starting=false;showHostUi();}
 }
 async function stopLive() {
   if(!host.live && !host.stream) return;
-  host.live=false;
+  host.analysisAbort=true;host.live=false;
   clearInterval(host.statsTimer);clearInterval(host.clockTimer);
   for(const id of [...host.peers.keys()]) closeHostPeer(id);
   host.stream?.getTracks().forEach(t=>t.stop());host.stream=null;
@@ -368,6 +469,13 @@ async function copyLink() {
 }
 function setupStudio() {
   hardwareUi();updateCaptureUi();showHostUi();
+  $('copyPreflightBtn').addEventListener('click',async()=>{
+    const report={version:'1.6.0',capturedAt:new Date().toISOString(),
+      recommendation:host.autoRecommendation,checks:host.benchmarkResults,
+      note:'A identificação da GPU é estimada a partir do modelo exposto pelo navegador; o encoder efetivo pode ser diferente.'};
+    try{await navigator.clipboard.writeText(JSON.stringify(report,null,2));notify('Relatório de compatibilidade copiado!');}
+    catch{notify('Não foi possível copiar o relatório.',true);}
+  });
   $('startBtn').addEventListener('click',startLive);
   $('stopBtn').addEventListener('click',stopLive);
   $('copyLinkBtn').addEventListener('click',copyLink);

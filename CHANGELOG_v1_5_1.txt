@@ -1,0 +1,11 @@
+LiveForge v1.5.1 — Correção do erro cacheFingerprint is not defined
+
+- Restaura funções de fingerprint, leitura/gravação de perfis aprovados e fallback.
+- O armazenamento é opcional: a análise continua funcionando se o navegador bloquear localStorage.
+- Perfil só é salvo após validação real e vale por até 24 horas para o mesmo conjunto de configurações.
+- Se a análise for inconclusiva, adota um perfil inicial sem alegar que foi medido.
+- Corrige o reteste de H.265/H.264 que ignorava a duração estendida.
+- Adiciona a medida de FPS da fonte sintética para distinguir um gargalo de geração de quadros de sobrecarga do encoder.
+- Preserva instalador Windows e opção da porta 3000 TCP.
+
+NOTA: navegador pode escolher hardware/software sem comando direto do site. Benchmark local não substitui teste de gameplay real.

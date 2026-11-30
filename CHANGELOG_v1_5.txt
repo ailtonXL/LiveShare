@@ -1,0 +1,11 @@
+LIVEFORGE v1.5 - RETESTE DE HARDWARE / CONFIABILIDADE
+
+- Repete testes de HEVC/H264 indicados como hardware mesmo quando VP8/AV1 passam.
+- Revalida em 60 FPS por mais tempo e, se necessario, testa 30 FPS.
+- Nao chama de sobrecarga comprovada quando FPS cai mas encodeMs fica dentro do orcamento.
+- 60 FPS por GPU supera 30 FPS por GPU quando ambos estaveis.
+- Nao escolhe hardware reprovado so por ele ser GPU: prioriza a fluidez real.
+- Preserva modo port 3000 TCP e instalador.
+- Cache v1.4 invalidado para nova analise.
+
+Limitacoes: navegadores nao garantem uso do encoder fisico; teste local nao representa jogo pesado.

@@ -1,0 +1,17 @@
+LIVEFORGE STUDIO 1.2 — PRÉ-LIVE AUTOMÁTICA
+
+- Testa codecs disponíveis com WebRTC local, usando quadros animados.
+- Mede FPS e tempo de codificação por quadro, sem depender do nome da GPU.
+- Consulta MediaCapabilities.encodingInfo quando disponível.
+- Compara H.264, H.265, AV1, VP9, VP8 se forem anunciados pelo navegador.
+- Verifica resoluções superiores ao perfil-base antes de recomendar.
+- Aplica automaticamente codec, resolução, FPS e bitrate em campos Automático.
+- Respeita as escolhas manuais do apresentador e a compatibilidade dos espectadores.
+- Mostra relatório da análise e os codecs usados durante a live.
+- Botão para cancelar o diagnóstico.
+- Preserva o modo de instalação 'somente porta 3000 TCP' e AX3000.
+
+AVISO: O teste é local. Não identifica com certeza a placa de vídeo, não obriga
+GPU ou CPU, não mede seu upload para a Internet nem garante o desempenho
+quando houver múltiplos espectadores. Caso a rede esteja restrita, TURN pode
+ser necessário para o vídeo chegar aos espectadores.

@@ -1,0 +1,13 @@
+LIVEFORGE STUDIO v1.4 - ANALISE PRE-LIVE MAIS ESTAVEL
+
+CORRECAO: 720p30 por teste inconclusivo, falso gargalo da CPU medido no Canvas.
+O que mudou:
+- Benchmark animado leve e distincao de origem dos quadros.
+- Separacao entre codec aprovado, sobrecarga real e analise inconclusiva.
+- Perfil inicial Full HD quando a captura permite (nao e medicao de capacidade).
+- Segunda tentativa em 1080p30 antes de rebaixamento.
+- Perfil aprovado salvo por ate 24h; inconclusivo por 4h para nao variar sempre.
+- Opcao Recalibrar nesta live.
+- Modos 3000 TCP / 80+443 HTTPS / local inalterados.
+
+Limitacoes: WebRTC nao garante identificar CPU/GPU, bitrate adaptativo nao e teste de velocidade, testes reais precisam ocorrer no PC.

@@ -1,0 +1,6 @@
+LiveForge v1.6 — Verificação pré-live por compatibilidade e presets.
+- Retirados benchmark de FPS, tempo de codificação, retestes e cache de medição.
+- Ordem GPU: AV1, H.265, H.264, depois compatibilidade geral.
+- Identificação aproximada pelo modelo da GPU (quando exposto), sem afirmar codificação efetiva.
+- Preset automático até 1080p60, bitrate adaptativo mantido.
+- Porta 3000 e instalador mantidos.

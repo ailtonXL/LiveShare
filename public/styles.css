@@ -4,3 +4,16 @@
 
 /* Painel de diagnóstico do encoder (v1.1). */
 .encoder-field{margin-bottom:16px}.encoder-panel{margin-top:14px;padding:17px 19px}.encoder-panel-head{display:flex;align-items:start;justify-content:space-between;gap:12px}.encoder-panel-head p{font-size:10px;color:#858ba2;margin:5px 0 0}.encoder-live-label{white-space:nowrap;color:#a6a2d5;background:#28233d;padding:5px 8px;border-radius:6px;font-size:9px;font-weight:700}.encoder-summary{display:flex;align-items:center;justify-content:space-between;gap:15px;border-top:1px solid #272d3f;margin-top:15px;padding:13px 0}.encoder-summary small{font-size:9px;color:#8389a3;font-weight:800;letter-spacing:1px;display:block}.encoder-summary strong{font:600 20px var(--display);color:#ecebfd}.encoder-summary p{font-size:10px;color:#9197ad;max-width:50%;text-align:right;margin:0}.encoder-details{display:grid;gap:9px}.encoder-empty{font-size:11px;color:#8791ae;background:#1b2030;border:1px dashed #394158;border-radius:8px;padding:13px;margin:0}.encoder-viewer{padding:11px 12px;background:#191f2e;border:1px solid #2c344a;border-radius:8px;min-width:0}.encoder-viewer-title{display:flex;justify-content:space-between;gap:10px;align-items:center}.encoder-viewer-title strong{font-size:11px}.encoder-badge{font-size:9px;font-weight:800;color:#abb3cb;background:#303647;border-radius:6px;padding:4px 8px;text-align:center}.encoder-badge.gpu{background:#12392f;color:#8ce9c5}.encoder-badge.cpu{background:#413720;color:#f2cd87}.encoder-viewer p{font-size:11px;color:#c6cbe1;margin:6px 0 2px}.encoder-viewer small{display:block;font-size:10px;color:#838ba5;overflow-wrap:anywhere}.encoder-viewer .encoder-warning{color:#f0ba80;margin-top:4px}.encoder-disclaimer{font-size:10px;color:#7d839b;line-height:1.6;margin:12px 0 0}@media(max-width:550px){.encoder-panel-head,.encoder-summary{flex-wrap:wrap}.encoder-summary p{max-width:none;text-align:left}.encoder-live-label{font-size:8px}}
+
+/* Diagnóstico inteligente antes da live */
+.preflight-panel{padding:22px}
+.preflight-status{margin-top:16px;color:#c8d1e5;font-size:13px;min-height:24px}
+#preflightProgress{display:block;width:100%;height:8px;accent-color:#80e6bd;margin:8px 0 15px;border-radius:12px}
+.preflight-results{display:grid;gap:5px;margin-bottom:10px}
+.bench-result{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border:1px solid rgba(255,255,255,.07);border-radius:8px;font-size:12px;color:#bdc7da}
+.bench-result strong{color:#c4ffe1;min-width:74px}
+.bench-result span{text-align:right}
+.preflight-recommendation{padding:14px;border:1px solid rgba(118,240,188,.22);border-radius:12px;background:rgba(87,221,164,.05);margin:12px 0}
+.preflight-recommendation strong{font-size:11px;letter-spacing:.08em;color:#89edc1}
+.preflight-recommendation p{font-weight:700;font-size:16px;margin:8px 0;color:#e9fff4}
+.preflight-recommendation small{display:block;font-size:12px;line-height:1.5;color:#a3b6ca}

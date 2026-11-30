@@ -1,6 +1,27 @@
-# LiveForge Studio
+# LiveForge Studio v1.6 — perfis prontos sem benchmark
 
-Site de transmissão de tela ao vivo via **WebRTC P2P**, com escolha de resolução, FPS, codec (AV1, H.265/HEVC, VP9, H.264/AVC, VP8), bitrate, áudio do sistema e adaptação à conexão.
+Nesta versão, a opção **Verificar codecs automaticamente** NÃO gera vídeo artificial, NÃO mede FPS e NÃO realiza retestes. Ela tenta identificar a GPU com recursos WebGL/WebGPU expostos pelo navegador, consulta o envio WebRTC e `MediaCapabilities.encodingInfo()` (quando disponível) e escolhe por prioridade:
+
+1. **AV1**, quando o modelo reconhecido da GPU tem encoder AV1 e o navegador consegue enviá-lo.
+2. **H.265/HEVC**, se a GPU tem encoder HEVC e o navegador consegue enviá-lo.
+3. **H.264/AVC**, se a GPU tem encoder AVC e o navegador consegue enviá-lo.
+4. Caso não haja GPU identificável, usa **H.264 como escolha conservadora**, ou VP8/VP9 se não estiver disponível.
+
+Exemplo: a **RX 6750 XT** codifica H.264 e H.265, mas apenas decodifica AV1. Portanto, se o navegador identificar esse modelo, o automático escolhe H.265 quando o WebRTC suportar. Uma **RX 7600** pode usar AV1, se disponível para envio.
+
+O perfil predefinido é de **até 1080p60**, limitado pela resolução e taxa da captura; 1440p/4K e resolução nativa continuam disponíveis manualmente. O controle adaptativo de bitrate fica ativo.
+
+**Limitações:** WebGL/WebGPU nem sempre revelam o modelo da placa, a GPU de renderização pode diferir da placa usada para vídeo e identificar compatibilidade **não obriga o navegador a usar hardware**. O codec real é mostrado após conectar um espectador; codecs incompatíveis com cada espectador são negociados por WebRTC. `MediaCapabilities.powerEfficient` não é usado como prova de hardware. O site não verifica a conexão ou a carga durante o jogo antes de transmitir.
+
+**Instalação IP público:** execute `instalar.bat`, selecione **[2] Somente porta 3000 TCP**, encaminhe TCP 3000 no AX3000 para o IP local do PC e use `iniciar_porta_3000.bat`. A página do transmissor deve ser aberta no próprio PC em `http://localhost:3000`. Para o espectador, o link é `http://SEU-IP:3000/?watch=CODIGO`. O vídeo P2P pode exigir TURN conforme as redes.
+
+---
+
+## Aplicativo para Windows 10 e 11 (64 bits)
+
+A versão desktop (Electron) foi preservada no repositório GitHub. Acesse o [workflow de build para Windows](https://github.com/ailtonXL/LiveShare/actions/workflows/windows-desktop.yml), baixe o artefato gerado e instale o aplicativo. Para compilar localmente, execute `npm ci` e `npm run dist:win`.
+
+O aplicativo também utiliza o servidor Node.js, inicializado internamente. Para expor transmissões fora da rede local, use HTTPS e, quando necessário, um servidor TURN.
 
 ## Executar (sem dependências)
 
@@ -21,12 +42,6 @@ Ou `node server.js`. Abra **http://localhost:3000** no computador transmissor. C
 5. Para iniciar novamente depois, use o atalho ou o arquivo `iniciar_windows.bat`. O site fica disponível em **http://localhost:3000** enquanto o servidor estiver em execução.
 
 **Observação:** o projeto não exige `npm install`: ele usa apenas recursos nativos do Node.js. O instalador não configura um serviço do Windows, HTTPS nem acesso remoto público automaticamente. Para compartilhar a transmissão com outros dispositivos fora de `localhost`, consulte a seção de publicação abaixo.
-
-## Aplicativo para Windows 10 e 11 (64 bits)
-
-A versão desktop (Electron) foi preservada no repositório GitHub. Acesse o [workflow de build para Windows](https://github.com/ailtonXL/LiveShare/actions/workflows/windows-desktop.yml), baixe o artefato gerado e instale o aplicativo. Para compilar localmente, execute `npm ci` e `npm run dist:win`.
-
-O aplicativo também utiliza o servidor Node.js, inicializado internamente. Para expor transmissões fora da rede local, use HTTPS e, quando necessário, um servidor TURN.
 
 ## Opções de ambiente
 
@@ -79,6 +94,8 @@ Você também pode gerar a imagem com `docker build -t liveforge .` e executá-l
 - `public/index.html`: interface de estúdio/espectador
 - `public/styles.css`: aparência responsiva
 - `public/app.js`: captura, negociação, codecs, qualidade adaptativa, UI e estatísticas
+- `public/codec-policy.js`: decisão Hardware First, isolada para testes
+- `test-codec-policy.js`: testes automatizados do seletor
 
 ## Publicar pelo seu proprio IP publico, sem dominio (Windows + AX3000)
 
@@ -118,16 +135,8 @@ Essa opcao foi adicionada para quem deseja encaminhar **apenas TCP 3000** no rot
 **Se mudar de modo:** Pare as instancias antigas e retire os encaminhamentos nao utilizados do AX3000. Use `remover_regra_3000.bat` para apagar somente a regra de Firewall criada pelo modo [2]. Se o IP publico mudar, repita a instalacao [2] para atualizar o link. O programa nao altera as configuracoes do AX3000 automaticamente. Essa rotina nao foi executada em um computador Windows real neste ambiente.
 
 
-## Novo em 1.1: Preferência de codificação e diagnóstico CPU/GPU
+## Monitoramento de encoder (opcional)
 
-No painel **Codificação · CPU / GPU**, escolha:
+Depois que um espectador se conecta, o painel lê as estatísticas WebRTC disponíveis para mostrar o **codec realmente negociado**, FPS e, quando fornecido pelo navegador, a implementação do encoder. Esse diagnóstico não altera a escolha automática durante a live.
 
-- **Automático:** usa prioridade conservadora H.264/H.265 para manter compatibilidade e reduzir o risco de sobrecarga em GPUs antigas.
-- **Preferir GPU:** coloca H.264/H.265 à frente (podem receber aceleração por hardware, conforme a máquina).
-- **Preferir CPU:** coloca AV1/VP9 à frente (podem ser codificados por software, conforme a máquina).
-
-**Limitação fundamental:** essas escolhas só mudam **a prioridade dos codecs WebRTC**, não selecionam o chip diretamente. Um navegador pode escolher GPU mesmo na preferência CPU e pode usar CPU mesmo na preferência GPU. A seleção manual de codec continua tendo prioridade sobre o perfil. Não existe uma API padrão amplamente suportada para forçar o encoder de WebRTC pelo JavaScript do site. O `hardwareAcceleration` do WebCodecs não controla automaticamente o pipeline WebRTC deste projeto.
-
-O **Diagnóstico de codificação** lê `RTCRtpSender.getStats()` a cada 4 segundos, **quando pelo menos um espectador está conectado**, e mostra o codec realmente negociado, dimensões enviadas, FPS, tempo médio por quadro e `encoderImplementation`/`powerEfficientEncoder` se presentes. Só mostra **GPU** ou **CPU** como identificados se o navegador informar um nome de implementação reconhecível. Se não houver dados confiáveis, apresenta **Não identificado pelo navegador**; um indicador de eficiência energética isolado não prova aceleração de GPU. Para depurar, abra `chrome://webrtc-internals` no Chrome.
-
-Para RX 580, teste primeiro **Preferir GPU + codec H.264**; comparar CPU e FPS do jogo com AV1 não garante que AV1 esteja sendo codificado pela CPU. Para **forçar** AMD AMF/NVIDIA NVENC/Intel Quick Sync ou encoder de CPU, uma versão futura precisaria de um componente nativo, como FFmpeg/GStreamer ou aplicativo desktop, com pipeline de transmissão integrado; este MVP continua 100% WebRTC pelo navegador.
+O modo automático da v1.6 é **determinístico** e não faz benchmarks; os registros detalhados de versões antigas estão nos arquivos `CHANGELOG_*.txt` incluídos por referência histórica.

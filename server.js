@@ -157,7 +157,7 @@ async function handler(req,res) {
 const server=http.createServer((req,res)=> { handler(req,res).catch(e=> {console.error(e);send(res,500,{error:'Erro interno'});}); });
 server.keepAliveTimeout=65_000;
 if (require.main === module) {
-  server.listen(PORT, HOST, () => console.log(`LiveForge disponivel em http://${HOST}:${PORT}`));
+  server.listen(PORT,HOST,()=>console.log(`LiveForge disponivel em http://${HOST}:${PORT}`));
 }
 module.exports = server;
 setInterval(()=>{

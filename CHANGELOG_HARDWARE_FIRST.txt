@@ -1,0 +1,14 @@
+LIVEFORGE STUDIO v1.3 — HARDWARE FIRST (26/11/2026)
+
+- Automático prefere hardware confirmado: AV1 > HEVC > H.264 quando estável.
+- AV1 por software deixa de ganhar apenas por compressão ou benchmark curto.
+- Usa encoderImplementation dos testes reais e MediaCapabilities como sinal indireto.
+- Sem identificação confiável, prefere compatibilidade (H.264).
+- Exibe motivo da recomendação e o tipo de evidência encontrado.
+- Modo CPU e seleção manual mantidos; rede adaptativa preservada.
+- Se teste for inconclusivo: recomenda perfil conservador, até 720p30.
+- Instalador porta 3000 TCP e HTTPS 80/443 preservados.
+- Incluídos 12 testes automáticos para seleção de codec.
+
+Atenção: seleção GPU/CPU física não é garantida via navegador.
+A codificação pela GPU só é confirmada se o navegador assim a identificar.

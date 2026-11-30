@@ -1,11 +1,12 @@
 {
   "name": "liveforge-studio",
-  "version": "1.1.0",
+  "version": "1.6.0",
   "private": true,
-  "description": "Transmissão de tela peer-to-peer com WebRTC, controle de resolução, FPS e codec",
+  "description": "LiveForge: perfis predefinidos AV1 > HEVC > H264 sem benchmark, com fallback seguro",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "test": "node --test test-codec-policy.js test-preflight-runtime.js",
     "desktop": "electron .",
     "dist:win": "electron-builder --win nsis --x64 --publish never"
   },

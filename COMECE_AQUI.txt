@@ -1,3 +1,12 @@
+LIVEFORGE STUDIO v1.6 - PERFIL AUTOMATICO SEM BENCHMARK
+======================================================
+NOVO: o automatico consulta o suporte de codificacao da GPU (quando o
+modelo pode ser identificado pelo navegador), tenta AV1, depois H.265,
+depois H.264. Se a placa ou navegador nao tiver suporte, passa ao
+proximo. Nao executa benchmark de FPS nem reduz a qualidade para 720p
+por um teste ruim. Perfil inicial ate 1080p60; outras resolucoes manuais.
+A identificacao da GPU e aproximada. O navegador decide o encoder real.
+
 LIVEFORGE STUDIO - INSTALADOR WINDOWS / IP PUBLICO
 =====================================================
 
