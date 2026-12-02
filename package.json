@@ -1,6 +1,6 @@
 {
   "name": "liveforge-studio",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "private": true,
   "description": "LiveForge: salas com vários transmissores simultâneos e codec predefinido AV1 > HEVC > H264",
   "scripts": {

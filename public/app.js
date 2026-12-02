@@ -137,7 +137,8 @@ function hardwareUi() {
     const option=$('codecSelect').querySelector(`option[value="${code}"]`);
     if(option) { option.disabled=!supported; if(!supported) option.textContent=codecNames[code]+' (indisponível)'; }
   }
-  $('codecInfo').textContent=codecLabels().length ? 'Disponíveis para envio: '+codecLabels().map(c=>codecNames[c]).join(', ') : 'Navegador sem suporte a WebRTC detectado';
+  const refreshInfo=()=>{$('codecInfo').textContent=codecLabels().length ? 'Disponíveis para envio: '+codecLabels().map(c=>codecNames[c]).join(', ') : 'Navegador sem suporte a WebRTC detectado';};
+  hardwareUi.refreshInfo=refreshInfo;refreshInfo();
   $('bitrateRange').addEventListener('input',()=> {$('bitrateValue').textContent=Number($('bitrateRange').value)===0?'Auto':`${$('bitrateRange').value} Mbps`;});
 }
 function showHostUi() {
@@ -330,37 +331,24 @@ function preflightLog(message, progress) {
   if(box){box.textContent=message;box.hidden=false;}
   if(progress!==undefined && $('preflightProgress'))$('preflightProgress').value=progress;
 }
+// A detecção da GPU roda UMA vez, ao abrir a página, fora da captura de tela.
+// Abrir contextos WebGL "high-performance", WebGPU ou consultas de encoder
+// durante a captura derrubava a aba ("Ah, não!") em alguns drivers.
+let gpuModelCache=null;
 function gpuModelFromWebGl(){
+  if(gpuModelCache!==null)return gpuModelCache;
+  gpuModelCache='';
   try {
-    const canvas=document.createElement('canvas');
-    const gl=canvas.getContext('webgl',{powerPreference:'high-performance'}) || canvas.getContext('experimental-webgl');
-    if(!gl)return '';
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+    const gl=canvas.getContext('webgl',{failIfMajorPerformanceCaveat:false,preserveDrawingBuffer:false,antialias:false});
+    if(!gl)return gpuModelCache;
     const dbg=gl.getExtension('WEBGL_debug_renderer_info');
-    const raw=dbg?String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)||''):'';
+    gpuModelCache=dbg?String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)||''):'';
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return raw;
-  }catch{return '';}
-}
-async function detectGpuModel(){
-  const webgl=gpuModelFromWebGl();
-  // WebGL pode ocultar ou substituir o modelo. WebGPU é uma segunda tentativa;
-  // o adapter de renderização não precisa ser o mesmo usado para encode.
-  if(codecPolicy.gpuCapabilities(webgl).recognized)return webgl;
-  try {
-    if(navigator.gpu?.requestAdapter){
-      const adapter=await Promise.race([navigator.gpu.requestAdapter({powerPreference:'high-performance'}),new Promise(resolve=>setTimeout(()=>resolve(null),600))]);
-      const info=adapter?.info;
-      const candidate=[info?.description,info?.device,info?.architecture,info?.vendor].filter(Boolean).join(' ');
-      if(codecPolicy.gpuCapabilities(candidate).recognized)return candidate;
-    }
   }catch{}
-  return webgl;
+  return gpuModelCache;
 }
-async function encodingHint(codec,width,height,fps,bitrate){
-  if(!navigator.mediaCapabilities?.encodingInfo)return null;
-  try {return await navigator.mediaCapabilities.encodingInfo({type:'webrtc',video:{contentType:codecMime[codec],width,height,bitrate,framerate:fps}});}
-  catch{return null;}
-}
+async function detectGpuModel(){return gpuModelFromWebGl();}
 function preflightRows(rows){
   const container=$('preflightResults');if(!container)return;
   container.replaceChildren();
@@ -385,13 +373,11 @@ async function analyzePreflight(){
   const height=Math.max(240,Math.min(sourceH,maxH));
   const frameRate=Number(s.frameRate)||60;
   const fps=$('fpsSelect').value==='auto'?(frameRate>=50?60:30):Number($('fpsSelect').value);
+  // Sem MediaCapabilities.encodingInfo aqui: a consulta de encoder durante a captura
+  // podia travar a aba. A escolha usa o modelo da GPU e os codecs anunciados.
   const hints={};
   preflightLog('Verificando compatibilidade AV1 → H.265 → H.264 (sem benchmark)…',20);
   const gpuModel=await detectGpuModel();
-  for(const codec of ['AV1','H265','H264']){
-    const bitrate=estimateBitrate(height,fps,codec);
-    hints[codec]=await encodingHint(codec,Math.max(320,Math.round(height*sourceW/sourceH)),height,fps,bitrate);
-  }
   const send=codecLabels();
   // Para o apresentador, a transmissão exige codecs de ENVIO.
   // Cada espectador envia sua lista de decodificação separadamente.
@@ -414,11 +400,45 @@ function showRecommendation(){
   updateCaptureUi();
 }
 
+// Proteção contra travamento da aba: enquanto transmite, a aba renova um aviso no
+// localStorage. Fechar/recarregar normalmente apaga o aviso (pagehide); se a aba
+// travar, o aviso fica, e na próxima abertura ativamos o modo seguro.
+const GUARD_KEY='liveforge-live-guard', SAFE_KEY='liveforge-safe-mode';
+const tabId=Math.random().toString(36).slice(2);
+let guardTimer=0;
+function lsGet(k){try{return localStorage.getItem(k);}catch{return null;}}
+function lsSet(k,v){try{v===null?localStorage.removeItem(k):localStorage.setItem(k,v);}catch{}}
+function armCrashGuard(){
+  const beat=()=>lsSet(GUARD_KEY,JSON.stringify({tab:tabId,at:Date.now()}));
+  beat();clearInterval(guardTimer);guardTimer=setInterval(beat,2000);
+}
+function disarmCrashGuard(){
+  clearInterval(guardTimer);guardTimer=0;
+  try{const g=JSON.parse(lsGet(GUARD_KEY)||'null');if(!g||g.tab===tabId)lsSet(GUARD_KEY,null);}catch{lsSet(GUARD_KEY,null);}
+}
+function applySafeMode(){
+  $('codecSelect').value='H264';$('preflightToggle').checked=false;
+  $('codecInfo').textContent='Modo seguro ativo: H.264 e sem verificação automática, porque a última transmissão travou a aba. Troque o codec ou reative a verificação para sair.';
+}
+function checkPreviousCrash(){
+  let g=null;try{g=JSON.parse(lsGet(GUARD_KEY)||'null');}catch{}
+  // Batida recente = outra aba ainda transmitindo; não é travamento.
+  if(g && Date.now()-g.at>6000){
+    lsSet(GUARD_KEY,null);lsSet(SAFE_KEY,'1');
+    setTimeout(()=>notify('A aba travou na última transmissão. Ativamos o modo seguro (H.264, sem verificação automática).',true),400);
+  }
+  if(lsGet(SAFE_KEY)==='1')applySafeMode();
+  const leaveSafe=()=>{if(lsGet(SAFE_KEY)==='1'&&($('codecSelect').value!=='H264'||$('preflightToggle').checked)){lsSet(SAFE_KEY,null);hardwareUi.refreshInfo?.();notify('Modo seguro desativado.');}};
+  $('codecSelect').addEventListener('change',leaveSafe);
+  $('preflightToggle').addEventListener('change',leaveSafe);
+  window.addEventListener('pagehide',disarmCrashGuard);
+}
 async function startLive() {
   if(host.starting||host.live)return;
   if(!host.roomId) {notify('A sala ainda não está disponível.',true);return;}
   if(!navigator.mediaDevices?.getDisplayMedia) {notify('Compartilhamento de tela exige HTTPS ou localhost e navegador compatível.',true);return;}
   host.analysisAbort=false;host.starting=true;showHostUi();
+  armCrashGuard();
   try {
     // Sempre capturar em resolução nativa. A redução ocorre no RTCRtpSender,
     // preservando a possibilidade de elevar a qualidade sem nova permissão.
@@ -443,11 +463,12 @@ async function startLive() {
     if(e.name!=='NotAllowedError') notify(e.message||'Falha ao compartilhar a tela.',true);
     else notify('Compartilhamento cancelado pelo usuário.');
     if(host.stream&&!host.live) {host.stream.getTracks().forEach(t=>t.stop());host.stream=null;$('preview').srcObject=null;}
-  } finally {host.starting=false;showHostUi();}
+  } finally {host.starting=false;if(!host.live)disarmCrashGuard();showHostUi();}
 }
 async function stopLive() {
   if(!host.live && !host.stream) return;
   host.analysisAbort=true;host.live=false;
+  disarmCrashGuard();
   clearInterval(host.statsTimer);clearInterval(host.clockTimer);
   for(const id of [...host.peers.keys()]) closeHostPeer(id);
   host.stream?.getTracks().forEach(t=>t.stop());host.stream=null;
@@ -507,9 +528,10 @@ async function copyLink() {
   catch {const tmp=document.createElement('textarea');tmp.value=url;tmp.style.position='fixed';document.body.append(tmp);tmp.select();const copied=document.execCommand('copy');tmp.remove();notify(copied?'Link copiado!':'Não foi possível copiar. Selecione o endereço exibido.',!copied);}
 }
 function setupStudio() {
-  hardwareUi();updateCaptureUi();showHostUi();
+  hardwareUi();checkPreviousCrash();updateCaptureUi();showHostUi();
+  (globalThis.requestIdleCallback||setTimeout)(()=>gpuModelFromWebGl());
   $('copyPreflightBtn').addEventListener('click',async()=>{
-    const report={version:'1.7.0',capturedAt:new Date().toISOString(),
+    const report={version:'1.7.1',capturedAt:new Date().toISOString(),
       recommendation:host.autoRecommendation,checks:host.benchmarkResults,
       note:'A identificação da GPU é estimada a partir do modelo exposto pelo navegador; o encoder efetivo pode ser diferente.'};
     try{await navigator.clipboard.writeText(JSON.stringify(report,null,2));notify('Relatório de compatibilidade copiado!');}

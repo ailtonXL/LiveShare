@@ -7,3 +7,8 @@ LiveForge v1.7 — Sala com vários transmissores e configurações na engrenage
 - Recarregar a página mantém a mesma vaga na sala.
 - Corrigido: no app de Windows o link da sala voltou a usar o endereço da rede, não 127.0.0.1.
 - Variável MAX_MEMBERS (antes MAX_VIEWERS, ainda aceita) limita participantes por sala.
+
+v1.7.1 — Correção: aba travava ("Ah, não!") ao iniciar a transmissão.
+- A identificação da GPU (WebGL) roda ao abrir a página, fora da captura de tela, sem modo "high-performance".
+- Removidas as consultas WebGPU e MediaCapabilities.encodingInfo durante o início da live.
+- Proteção: se a aba travar durante uma transmissão, ao reabrir ativa o modo seguro (H.264, sem verificação automática). Sai do modo seguro ao trocar o codec ou reativar a verificação.
